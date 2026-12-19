@@ -53,6 +53,36 @@
         #toast {
             transition: opacity 0.3s ease, transform 0.3s ease;
         }
+        @media (orientation: landscape) {
+            header.glass-panel {
+                flex-direction: row;
+                align-items: center;
+                gap: 0.5rem;
+                padding: 0.5rem;
+            }
+            header.glass-panel > div:first-child {
+                flex-shrink: 0;
+            }
+            #output-text {
+                height: 3.25rem;
+                min-width: 8rem;
+            }
+            header.glass-panel > .grid {
+                flex-shrink: 0;
+                width: 13rem;
+            }
+            #settings-panel {
+                max-width: 20rem;
+                max-height: calc(100vh - 4.5rem);
+                overflow-y: auto;
+            }
+        }
+        @media (orientation: portrait) {
+            header.glass-panel {
+                max-height: 42vh;
+                overflow-y: auto;
+            }
+        }
     </style>
 </head>
 <body class="h-screen w-screen flex flex-col">
@@ -115,7 +145,10 @@
             </div>
             <div class="flex items-center justify-between gap-3">
                 <span class="whitespace-nowrap">وضع الكاميرا:</span>
-                <button onclick="switchCamera()" id="cam-btn" class="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded-md text-white font-bold">خلفية (موصى به)</button>
+                <div class="flex gap-2">
+                    <button onclick="switchCamera()" id="cam-btn" class="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded-md text-white font-bold">خلفية (موصى به)</button>
+                    <button onclick="toggleFlash()" id="flash-btn" class="px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded-md text-amber-300 font-bold" disabled>الفلاش: إيقاف</button>
+                </div>
             </div>
         </div>
     </header>
@@ -151,7 +184,9 @@
         let currentMode = 'keyboard'; // 'keyboard' أو 'draw'
         let facingMode = 'environment'; // الكاميرا الخلفية افتراضياً
         let lastClickTime = 0;
-        const clickDelay = 400; // أسرع للاستجابة الفورية
+        const clickDelay = 260;
+        let pinchLatched = false;
+        let flashEnabled = false;
         let activeCameraInstance = null;
 
         // متغيرات تنعيم الحركة (EMA Smoothing) لتقليل الاهتزاز
@@ -231,20 +266,76 @@
             }
         }
 
-        function copyText() {
-            outputText.select();
-            document.execCommand('copy');
+        async function copyText() {
+            if (!outputText.value) {
+                showToast("لا يوجد نص لنسخه");
+                return;
+            }
+            try {
+                await navigator.clipboard.writeText(outputText.value);
+            } catch (error) {
+                outputText.select();
+                document.execCommand('copy');
+                window.getSelection()?.removeAllRanges();
+            }
             showToast("تم النسخ! الصقه الآن في Word");
         }
 
-        function switchCamera() {
+        async function switchCamera() {
             facingMode = (facingMode === 'environment') ? 'user' : 'environment';
             const camBtn = document.getElementById('cam-btn');
             camBtn.innerText = (facingMode === 'environment') ? 'خلفية (موصى به)' : 'أمامية (سيلفي)';
             smoothX = null;
             smoothY = null;
-            startCamera();
+            pinchLatched = false;
+            flashEnabled = false;
+            await setFlash(false);
+            await startCamera();
             showToast(facingMode === 'environment' ? 'تم التبديل للكاميرا الخلفية' : 'تم التبديل للكاميرا الأمامية');
+        }
+
+        async function setFlash(enabled) {
+            const flashBtn = document.getElementById('flash-btn');
+            const stream = videoElement.srcObject;
+            const track = stream?.getVideoTracks()[0];
+            if (!track) {
+                flashBtn.disabled = true;
+                flashBtn.innerText = 'الفلاش: غير متاح';
+                return false;
+            }
+
+            const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+            if (facingMode !== 'environment' || !capabilities.torch) {
+                flashEnabled = false;
+                flashBtn.disabled = facingMode !== 'environment';
+                flashBtn.innerText = 'الفلاش: إيقاف';
+                return false;
+            }
+
+            try {
+                await track.applyConstraints({ advanced: [{ torch: enabled }] });
+                flashEnabled = enabled;
+                flashBtn.disabled = false;
+                flashBtn.innerText = enabled ? 'الفلاش: تشغيل' : 'الفلاش: إيقاف';
+                flashBtn.classList.toggle('bg-amber-600/80', enabled);
+                flashBtn.classList.toggle('bg-slate-700', !enabled);
+                return true;
+            } catch (error) {
+                flashEnabled = false;
+                flashBtn.disabled = false;
+                flashBtn.innerText = 'الفلاش: غير متاح';
+                showToast('الفلاش غير مدعوم على هذه الكاميرا');
+                return false;
+            }
+        }
+
+        async function toggleFlash() {
+            if (facingMode !== 'environment') {
+                showToast('الفلاش متاح مع الكاميرا الخلفية فقط');
+                return;
+            }
+            await setFlash(!flashEnabled);
+            showToast(flashEnabled ? 'تم تشغيل إضاءة الكيبورد' : 'تم إيقاف إضاءة الكيبورد');
         }
 
         function clearText() {
@@ -287,10 +378,11 @@
             const keys = (currentLang === 'ar') ? keysAR : keysEN;
             let buttons = [];
             const rows = keys.length;
-            const startY = height * 0.42;
-            const totalHeight = height * 0.52;
+            const isLandscape = width > height;
+            const startY = height * (isLandscape ? 0.28 : 0.40);
+            const totalHeight = height * (isLandscape ? 0.66 : 0.56);
             const rowHeight = totalHeight / rows;
-            const tilt = parseInt(tiltSlider.value) / 100; // نسبة الميلان لإعطاء إيحاء الطاولة
+            const tilt = parseInt(tiltSlider.value) / 100;
 
             keys.forEach((row, rIndex) => {
                 const cols = row.length;
@@ -366,7 +458,7 @@
             canvasCtx.restore();
 
             const buttons = getButtons(w, h);
-            const threshold = parseInt(pinchSlider.value);
+            const threshold = parseInt(pinchSlider.value) * Math.min(w / 640, h / 480);
             let hoveredKey = null;
             let clickedKey = null;
 
@@ -420,8 +512,10 @@
                             drawStrokes.push(currentStroke);
                         }
                         currentStroke.push({ x: ix, y: iy });
+                        pinchLatched = true;
                     } else {
                         currentStroke = null;
+                        pinchLatched = false;
                     }
                 } else {
                     // فحص التصادم مع الأزرار
@@ -429,8 +523,9 @@
                         if (ix > btn.x && ix < btn.x + btn.w && iy > btn.y && iy < btn.y + btn.h) {
                             hoveredKey = btn.text;
                             const now = Date.now();
-                            if (distance < threshold && (now - lastClickTime > clickDelay)) {
+                            if (distance < threshold && !pinchLatched && (now - lastClickTime > clickDelay)) {
                                 lastClickTime = now;
+                                pinchLatched = true;
                                 clickedKey = btn.text;
                                 playKeyClickSound();
 
@@ -444,11 +539,15 @@
                             }
                         }
                     });
+                    if (distance >= threshold) {
+                        pinchLatched = false;
+                    }
                 }
             } else {
                 smoothX = null;
                 smoothY = null;
                 currentStroke = null;
+                pinchLatched = false;
                 statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400"></span><span>ضع يدك تحت الكاميرا على الطاولة</span>`;
             }
 
@@ -484,7 +583,10 @@
         });
         hands.onResults(onResults);
 
-        function startCamera() {
+        async function startCamera() {
+            if (flashEnabled) {
+                await setFlash(false);
+            }
             if (activeCameraInstance) {
                 try { activeCameraInstance.stop(); } catch (e) {}
             }
@@ -493,17 +595,41 @@
                     await hands.send({ image: videoElement });
                 },
                 facingMode: facingMode,
-                width: 640,
-                height: 480
+                width: 1280,
+                height: 720
             });
-            activeCameraInstance.start().catch(() => {
+            try {
+                await activeCameraInstance.start();
+                statusBadge.innerHTML = facingMode === 'environment'
+                    ? `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>الكاميرا الخلفية جاهزة</span>`
+                    : `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>الكاميرا الأمامية جاهزة</span>`;
+                window.setTimeout(async () => {
+                    const flashBtn = document.getElementById('flash-btn');
+                    const track = videoElement.srcObject?.getVideoTracks()[0];
+                    const capabilities = track?.getCapabilities ? track.getCapabilities() : {};
+                    if (facingMode === 'environment' && capabilities.torch) {
+                        flashBtn.disabled = false;
+                        flashBtn.innerText = 'الفلاش: إيقاف';
+                    } else {
+                        flashBtn.disabled = true;
+                        flashBtn.innerText = 'الفلاش: غير متاح';
+                    }
+                }, 400);
+            } catch (error) {
                 statusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-500"></span><span>يرجى السماح بصلاحية الكاميرا</span>`;
-            });
+                showToast('تعذر تشغيل الكاميرا');
+            }
         }
 
         window.onload = function () {
             startCamera();
         };
+
+        window.addEventListener('orientationchange', () => {
+            smoothX = null;
+            smoothY = null;
+            pinchLatched = false;
+        });
     </script>
 </body>
 </html>
